@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -45,6 +45,10 @@ function App() {
   const [error, setError] = useState("");
   const [fetchedAt, setFetchedAt] = useState("");
   const [source, setSource] = useState("");
+  const [sourceDescription, setSourceDescription] = useState("");
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const trendRequest = useRef(0);
+  const analysisRequest = useRef(0);
 
   const languages = [
     "All",
@@ -62,28 +66,37 @@ function App() {
     "Shell"
   ];
 
-  async function loadTrending() {
+  async function loadTrending(signal, requestId) {
     setLoadingTrend(true);
     setError("");
+    setRepositories([]);
+    setFetchedAt("");
+    setSource("");
+    setSourceDescription("");
+    setSelected(null);
+    setAnalysis(null);
     try {
-      const response = await fetch(`/api/trending?language=${encodeURIComponent(language)}&since=${since}`);
+      const response = await fetch(`/api/trending?language=${encodeURIComponent(language)}&since=${since}`, { signal });
       if (!response.ok) {
         throw new Error("GitHub 榜单读取失败");
       }
       const data = await response.json();
+      if (signal.aborted || requestId !== trendRequest.current) return;
       setRepositories(data.repositories || []);
       setFetchedAt(data.fetchedAt);
       setSource(data.source || "github-trending");
+      setSourceDescription(data.sourceDescription || "");
       setSelected(data.repositories?.[0] || null);
       setAnalysis(null);
     } catch (requestError) {
+      if (signal.aborted || requestId !== trendRequest.current) return;
       setError(requestError.message);
     } finally {
-      setLoadingTrend(false);
+      if (!signal.aborted && requestId === trendRequest.current) setLoadingTrend(false);
     }
   }
 
-  async function loadAnalysis(repo) {
+  async function loadAnalysis(repo, signal, requestId) {
     if (!repo) return;
     setLoadingAnalysis(true);
     setAnalysis(null);
@@ -91,14 +104,17 @@ function App() {
       const response = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repo })
+        body: JSON.stringify({ repo }),
+        signal
       });
       if (!response.ok) {
         throw new Error("DashScope 分析失败");
       }
       const data = await response.json();
+      if (signal.aborted || requestId !== analysisRequest.current) return;
       setAnalysis(data);
     } catch (requestError) {
+      if (signal.aborted || requestId !== analysisRequest.current) return;
       setAnalysis({
         usedDashScope: false,
         analysis: {
@@ -110,17 +126,25 @@ function App() {
         }
       });
     } finally {
-      setLoadingAnalysis(false);
+      if (!signal.aborted && requestId === analysisRequest.current) setLoadingAnalysis(false);
     }
   }
 
   useEffect(() => {
-    loadTrending();
-  }, [language, since]);
+    const controller = new AbortController();
+    const requestId = ++trendRequest.current;
+    loadTrending(controller.signal, requestId);
+    return () => controller.abort();
+  }, [language, since, refreshVersion]);
 
   useEffect(() => {
-    loadAnalysis(selected);
-  }, [selected?.id]);
+    const controller = new AbortController();
+    const requestId = ++analysisRequest.current;
+    setAnalysis(null);
+    setLoadingAnalysis(Boolean(selected));
+    loadAnalysis(selected, controller.signal, requestId);
+    return () => controller.abort();
+  }, [selected]);
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -130,7 +154,9 @@ function App() {
     );
   }, [repositories, query]);
 
-  const totalTodayStars = repositories.reduce((sum, repo) => sum + repo.todayStars, 0);
+  const hasPeriodStars = repositories.length > 0 && repositories.every(repo => Number.isFinite(repo.todayStars));
+  const totalTodayStars = repositories.reduce((sum, repo) => sum + (repo.todayStars || 0), 0);
+  const periodStarsLabel = hasPeriodStars ? numberFormat(totalTodayStars) : "暂无数据";
 
   return (
     <main className="app-shell">
@@ -177,7 +203,7 @@ function App() {
           </select>
         </div>
 
-        <button className="refresh" onClick={loadTrending} type="button">
+        <button className="refresh" onClick={() => setRefreshVersion(value => value + 1)} disabled={loadingTrend} type="button">
           <RefreshCw size={18} />
           刷新榜单
         </button>
@@ -188,7 +214,7 @@ function App() {
             <p>入榜仓库</p>
           </div>
           <div>
-            <span>{numberFormat(totalTodayStars)}</span>
+            <span>{periodStarsLabel}</span>
             <p>周期新增星标</p>
           </div>
         </div>
@@ -222,7 +248,7 @@ function App() {
               <Flame size={18} />
             </span>
             <p>周期新增星标</p>
-            <strong>{numberFormat(totalTodayStars)}</strong>
+            <strong>{periodStarsLabel}</strong>
           </div>
           <div>
             <span className="metric-icon cool">
@@ -241,6 +267,7 @@ function App() {
         </section>
 
         {error && <div className="error">{error}</div>}
+        {sourceDescription && <p className="source-description" role="status">{sourceDescription}</p>}
 
         <div className="workspace">
           <section className="repo-list" aria-busy={loadingTrend}>
@@ -249,6 +276,8 @@ function App() {
                 <Loader2 className="spin" size={28} />
                 <span>正在读取 GitHub Trending</span>
               </div>
+            ) : filtered.length === 0 ? (
+              <div className="empty-state"><Search size={28} /><span>{query ? "没有匹配的仓库，试试其它关键词。" : "当前榜单没有可显示的仓库。"}</span></div>
             ) : (
               filtered.map((repo) => (
                 <button
@@ -269,7 +298,7 @@ function App() {
                         <Star size={14} /> {numberFormat(repo.stars)}
                       </span>
                       <span>
-                        <Activity size={14} /> {repo.todayText || `${repo.todayStars} stars today`}
+                        <Activity size={14} /> {repo.todayText || (repo.todayStars == null ? "周期增量未知" : `${repo.todayStars} stars in period`)}
                       </span>
                     </div>
                   </div>

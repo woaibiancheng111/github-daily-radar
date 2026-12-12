@@ -6,3 +6,5 @@ npm-debug.log*
 *.log
 
 .vercel
+.playwright-cli/
+output/

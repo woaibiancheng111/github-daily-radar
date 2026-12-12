@@ -704,3 +704,14 @@ select {
     display: none;
   }
 }
+.source-description {
+  margin: 0 0 16px;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.refresh:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
