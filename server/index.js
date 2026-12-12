@@ -50,12 +50,18 @@ export function createApp({ service, distDir = path.join(projectRoot, "dist") } 
   app.get("/api/trending", async (request, response) => {
     const language = request.query.language ?? "All";
     const since = request.query.since ?? "daily";
+    const refresh = request.query.refresh;
     if (!languages.includes(language) || !periods.includes(since)) {
       response.status(400).json({ message: "Invalid language or period." });
       return;
     }
+    if (refresh !== undefined && refresh !== "1") {
+      response.status(400).json({ message: "Invalid refresh parameter. Use refresh=1 or omit it." });
+      return;
+    }
+    response.set("Cache-Control", "no-store");
     try {
-      response.json(await radar.fetchTrending(language, since));
+      response.json(await radar.fetchTrending(language, since, { refresh: refresh === "1" }));
     } catch {
       response.status(502).json({ message: "GitHub 数据源暂不可用，请稍后重试。" });
     }

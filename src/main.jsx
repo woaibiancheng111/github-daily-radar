@@ -4,6 +4,7 @@ import {
   Activity,
   BarChart3,
   BookOpenText,
+  Download,
   ExternalLink,
   Flame,
   Github,
@@ -14,6 +15,7 @@ import {
   Star
 } from "lucide-react";
 import "./styles.css";
+import { createMarkdownReport, filterRepositories, reportFilename } from "./report.js";
 
 const sinceOptions = [
   { value: "daily", label: "今日" },
@@ -49,6 +51,7 @@ function App() {
   const [refreshVersion, setRefreshVersion] = useState(0);
   const trendRequest = useRef(0);
   const analysisRequest = useRef(0);
+  const pendingRefresh = useRef(false);
 
   const languages = [
     "All",
@@ -66,7 +69,7 @@ function App() {
     "Shell"
   ];
 
-  async function loadTrending(signal, requestId) {
+  async function loadTrending(signal, requestId, refresh) {
     setLoadingTrend(true);
     setError("");
     setRepositories([]);
@@ -76,7 +79,7 @@ function App() {
     setSelected(null);
     setAnalysis(null);
     try {
-      const response = await fetch(`/api/trending?language=${encodeURIComponent(language)}&since=${since}`, { signal });
+      const response = await fetch(`/api/trending?language=${encodeURIComponent(language)}&since=${since}${refresh ? "&refresh=1" : ""}`, { signal, cache: "no-store" });
       if (!response.ok) {
         throw new Error("GitHub 榜单读取失败");
       }
@@ -108,7 +111,7 @@ function App() {
         signal
       });
       if (!response.ok) {
-        throw new Error("DashScope 分析失败");
+        throw new Error("项目分析读取失败");
       }
       const data = await response.json();
       if (signal.aborted || requestId !== analysisRequest.current) return;
@@ -116,13 +119,14 @@ function App() {
     } catch (requestError) {
       if (signal.aborted || requestId !== analysisRequest.current) return;
       setAnalysis({
+        error: true,
         usedDashScope: false,
         analysis: {
           summary: requestError.message,
           useCases: [],
           techStack: [],
           whyTrending: "暂时无法生成分析。",
-          risks: ["请检查网络、DashScope Key 或服务端日志。"]
+          risks: ["检查网络或服务端日志后重试。"]
         }
       });
     } finally {
@@ -133,7 +137,9 @@ function App() {
   useEffect(() => {
     const controller = new AbortController();
     const requestId = ++trendRequest.current;
-    loadTrending(controller.signal, requestId);
+    const refresh = pendingRefresh.current;
+    pendingRefresh.current = false;
+    loadTrending(controller.signal, requestId, refresh);
     return () => controller.abort();
   }, [language, since, refreshVersion]);
 
@@ -146,13 +152,19 @@ function App() {
     return () => controller.abort();
   }, [selected]);
 
-  const filtered = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
-    if (!keyword) return repositories;
-    return repositories.filter((repo) =>
-      [repo.fullName, repo.description, repo.language].join(" ").toLowerCase().includes(keyword)
-    );
-  }, [repositories, query]);
+  const filtered = useMemo(() => filterRepositories(repositories, query), [repositories, query]);
+
+  function exportReport() {
+    const snapshot = { repositories, language, since, query, source, sourceDescription, fetchedAt, selected, analysis: loadingAnalysis ? null : analysis };
+    const url = URL.createObjectURL(new Blob([createMarkdownReport(snapshot)], { type: "text/markdown;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = reportFilename(snapshot);
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   const hasPeriodStars = repositories.length > 0 && repositories.every(repo => Number.isFinite(repo.todayStars));
   const totalTodayStars = repositories.reduce((sum, repo) => sum + (repo.todayStars || 0), 0);
@@ -203,9 +215,14 @@ function App() {
           </select>
         </div>
 
-        <button className="refresh" onClick={() => setRefreshVersion(value => value + 1)} disabled={loadingTrend} type="button">
+        <button className="refresh" onClick={() => { pendingRefresh.current = true; setRefreshVersion(value => value + 1); }} disabled={loadingTrend} type="button">
           <RefreshCw size={18} />
           刷新榜单
+        </button>
+
+        <button className="export-report" onClick={exportReport} disabled={loadingTrend || !fetchedAt || Boolean(error)} type="button">
+          <Download size={18} />
+          导出 Markdown 日报
         </button>
 
         <div className="stats">

@@ -53,6 +53,7 @@ export function fallbackAnalysis(repo, readme) {
 export function createRadarService({ fetchImpl = globalThis.fetch, analyze = null, clock = Date.now, timeoutMs = 15000, cacheLimit = 100 } = {}) {
   const trendCache = new Map();
   const analysisCache = new Map();
+  const trendInflight = new Map();
 
   function get(cache, key) {
     const entry = cache.get(key);
@@ -109,53 +110,64 @@ export function createRadarService({ fetchImpl = globalThis.fetch, analyze = nul
     }));
   }
 
-  async function fetchTrending(language = "All", since = "daily") {
+  async function fetchTrending(language = "All", since = "daily", options = {}) {
     const key = `${language}:${since}`;
-    const cached = get(trendCache, key);
-    if (cached) return cached;
-    let repositories;
-    let source = "github-trending";
-    try {
-      const suffix = language === "All" ? "" : `/${encodeURIComponent(language.toLowerCase())}`;
-      const html = await request(`https://github.com/trending${suffix}?since=${since}`);
-      const $ = cheerio.load(html);
-      repositories = [];
-      $("article.Box-row").each((_index, element) => {
-        const root = $(element);
-        const repoPath = text(root.find("h2 a").first().text()).replace(/\s+/g, "");
-        const [owner, name] = repoPath.split("/");
-        if (!normalizeRepository({ owner, name })) return;
-        const todayText = text(root.find("span.float-sm-right").first().text());
-        repositories.push({
-          id: `${owner}/${name}`,
-          rank: repositories.length + 1,
-          owner,
-          name,
-          fullName: `${owner}/${name}`,
-          url: `https://github.com/${owner}/${name}`,
-          description: text(root.find("p").first().text()),
-          language: text(root.find("[itemprop='programmingLanguage']").first().text()) || "Unknown",
-          stars: parseCount(root.find("a[href$='/stargazers']").first().text()),
-          forks: parseCount(root.find("a[href$='/forks']").first().text()),
-          todayStars: /\d/.test(todayText) ? parseCount(todayText) : null,
-          todayText,
-          since,
-          builtBy: root.find("span:contains('Built by') a img").map((_, image) => $(image).attr("alt")?.replace(/^@/, "")).get().filter(Boolean).slice(0, 5)
-        });
-      });
-      if (!repositories.length) throw new Error("Trending page contained no repositories");
-    } catch {
-      repositories = await fetchSearch(language, since);
-      source = "github-search";
+    const pending = trendInflight.get(key);
+    if (pending) return pending;
+    const refresh = options.refresh === true;
+    if (!refresh) {
+      const cached = get(trendCache, key);
+      if (cached) return cached;
     }
-    return put(trendCache, key, {
-      language,
-      since,
-      source,
-      sourceDescription: source === "github-search" ? "备用数据：周期内新建仓库按总星标排序，不代表周期星标增长。" : "GitHub Trending 榜单；星标增量以页面提供的数据为准。",
-      fetchedAt: new Date(clock()).toISOString(),
-      repositories
-    }, 10 * 60 * 1000);
+    const requestPromise = (async () => {
+      let repositories;
+      let source = "github-trending";
+      try {
+        const suffix = language === "All" ? "" : `/${encodeURIComponent(language.toLowerCase())}`;
+        const html = await request(`https://github.com/trending${suffix}?since=${since}`);
+        const $ = cheerio.load(html);
+        repositories = [];
+        $("article.Box-row").each((_index, element) => {
+          const root = $(element);
+          const repoPath = text(root.find("h2 a").first().text()).replace(/\s+/g, "");
+          const [owner, name] = repoPath.split("/");
+          if (!normalizeRepository({ owner, name })) return;
+          const todayText = text(root.find("span.float-sm-right").first().text());
+          repositories.push({
+            id: `${owner}/${name}`,
+            rank: repositories.length + 1,
+            owner,
+            name,
+            fullName: `${owner}/${name}`,
+            url: `https://github.com/${owner}/${name}`,
+            description: text(root.find("p").first().text()),
+            language: text(root.find("[itemprop='programmingLanguage']").first().text()) || "Unknown",
+            stars: parseCount(root.find("a[href$='/stargazers']").first().text()),
+            forks: parseCount(root.find("a[href$='/forks']").first().text()),
+            todayStars: /\d/.test(todayText) ? parseCount(todayText) : null,
+            todayText,
+            since,
+            builtBy: root.find("span:contains('Built by') a img").map((_, image) => $(image).attr("alt")?.replace(/^@/, "")).get().filter(Boolean).slice(0, 5)
+          });
+        });
+        if (!repositories.length) throw new Error("Trending page contained no repositories");
+      } catch {
+        repositories = await fetchSearch(language, since);
+        source = "github-search";
+      }
+      return put(trendCache, key, {
+        language,
+        since,
+        source,
+        sourceDescription: source === "github-search" ? "备用数据：周期内新建仓库按总星标排序，不代表周期星标增长。" : "GitHub Trending 榜单；星标增量以页面提供的数据为准。",
+        fetchedAt: new Date(clock()).toISOString(),
+        repositories
+      }, 10 * 60 * 1000);
+    })().finally(() => {
+      if (trendInflight.get(key) === requestPromise) trendInflight.delete(key);
+    });
+    trendInflight.set(key, requestPromise);
+    return requestPromise;
   }
 
   async function readReadme(repo) {
