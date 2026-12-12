@@ -704,3 +704,36 @@ select {
     display: none;
   }
 }
+.source-description {
+  margin: 0 0 16px;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.refresh:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.export-report {
+  align-items: center;
+  background: transparent;
+  border: 1px solid #94a3b8;
+  border-radius: 8px;
+  color: #f8fafc;
+  cursor: pointer;
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  min-height: 46px;
+}
+
+.export-report:hover:enabled {
+  background: rgba(148, 163, 184, 0.15);
+}
+
+.export-report:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
