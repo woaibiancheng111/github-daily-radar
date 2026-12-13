@@ -120,7 +120,7 @@ async function fetchGitHubSearch(language = "All", since = "daily") {
     language: item.language || "Unknown",
     stars: item.stargazers_count || 0,
     forks: item.forks_count || 0,
-    todayStars: item.stargazers_count || 0,
+    todayStars: null,
     todayText: `created since ${createdAfter}`,
     builtBy: []
   }));
@@ -177,8 +177,16 @@ async function fetchTrending(language = "All", since = "daily") {
         builtBy
       });
     });
+    if (!repositories.length) throw new Error("GitHub Trending returned no usable rows");
   } catch {
-    repositories = await fetchGitHubSearch(language, since);
+    try {
+      repositories = await fetchGitHubSearch(language, since);
+    } catch (error) {
+      if (cached && Date.now() - cached.createdAt < 60 * 60 * 1000) {
+        return { ...cached.data, stale: true };
+      }
+      throw error;
+    }
     source = "github-search";
   }
 
@@ -225,7 +233,9 @@ function fallbackAnalysis(repo, readme) {
       hasWeb ? "可以重点查看 demo、部署方式和前端交互设计。" : "可以重点查看 README、示例代码和 issue 活跃度。"
     ],
     techStack: tags.length ? tags : [repo.language],
-    whyTrending: `今日新增星标约 ${repo.todayStars || 0}，当前总星标 ${repo.stars || 0}。`,
+    whyTrending: repo.todayStars == null
+      ? `搜索结果按累计星标排序，当前总星标 ${repo.stars || 0}。`
+      : `周期新增星标约 ${repo.todayStars}，当前总星标 ${repo.stars || 0}。`,
     risks: ["这是本地规则摘要；配置 DASHSCOPE_API_KEY 后可获得更完整的中文分析。"]
   };
 }
@@ -281,8 +291,8 @@ app.post("/api/analyze", async (request, response) => {
 
   const key = cacheKey("analysis", repo.owner, repo.name);
   const cached = analysisCache.get(key);
-  if (cached) {
-    response.json(cached);
+  if (cached && cached.stars === repo.stars && cached.todayStars === repo.todayStars) {
+    response.json(cached.data);
     return;
   }
 
@@ -295,7 +305,7 @@ app.post("/api/analyze", async (request, response) => {
       usedDashScope: Boolean(dashscope),
       analysis
     };
-    analysisCache.set(key, data);
+    analysisCache.set(key, { stars: repo.stars, todayStars: repo.todayStars, data });
     response.json(data);
   } catch (error) {
     response.status(502).json({ message: error.message });

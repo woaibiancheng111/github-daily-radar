@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -44,6 +44,7 @@ function App() {
   const [loadingAnalysis, setLoadingAnalysis] = useState(false);
   const [error, setError] = useState("");
   const [fetchedAt, setFetchedAt] = useState("");
+  const [stale, setStale] = useState(false);
   const [source, setSource] = useState("");
 
   const languages = [
@@ -62,33 +63,50 @@ function App() {
     "Shell"
   ];
 
+  const trendRequest = useRef(null);
+
   async function loadTrending() {
+    trendRequest.current?.abort();
+    const request = new AbortController();
+    trendRequest.current = request;
     setLoadingTrend(true);
     setError("");
     try {
-      const response = await fetch(`/api/trending?language=${encodeURIComponent(language)}&since=${since}`);
+      const response = await fetch(`/api/trending?language=${encodeURIComponent(language)}&since=${since}`, { signal: request.signal });
       if (!response.ok) {
         throw new Error("GitHub 榜单读取失败");
       }
       const data = await response.json();
       setRepositories(data.repositories || []);
+      setStale(Boolean(data.stale));
       setFetchedAt(data.fetchedAt);
       setSource(data.source || "github-trending");
       setSelected(data.repositories?.[0] || null);
       setAnalysis(null);
     } catch (requestError) {
+      if (request.signal.aborted) return;
+      setRepositories([]);
+      setSelected(null);
+      setFetchedAt("");
+      setSource("");
+      setStale(false);
       setError(requestError.message);
     } finally {
-      setLoadingTrend(false);
+      if (!request.signal.aborted) setLoadingTrend(false);
     }
   }
 
-  async function loadAnalysis(repo) {
-    if (!repo) return;
+  async function loadAnalysis(repo, signal) {
+    if (!repo) {
+      setLoadingAnalysis(false);
+      setAnalysis(null);
+      return;
+    }
     setLoadingAnalysis(true);
     setAnalysis(null);
     try {
       const response = await fetch("/api/analyze", {
+        signal,
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ repo })
@@ -99,6 +117,7 @@ function App() {
       const data = await response.json();
       setAnalysis(data);
     } catch (requestError) {
+      if (signal.aborted) return;
       setAnalysis({
         usedDashScope: false,
         analysis: {
@@ -110,17 +129,20 @@ function App() {
         }
       });
     } finally {
-      setLoadingAnalysis(false);
+      if (!signal.aborted) setLoadingAnalysis(false);
     }
   }
 
   useEffect(() => {
     loadTrending();
+    return () => trendRequest.current?.abort();
   }, [language, since]);
 
   useEffect(() => {
-    loadAnalysis(selected);
-  }, [selected?.id]);
+    const request = new AbortController();
+    loadAnalysis(selected, request.signal);
+    return () => request.abort();
+  }, [selected]);
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -130,7 +152,8 @@ function App() {
     );
   }, [repositories, query]);
 
-  const totalTodayStars = repositories.reduce((sum, repo) => sum + repo.todayStars, 0);
+  const starLabel = source === "github-search" ? "累计星标" : "周期新增星标";
+  const totalStars = repositories.reduce((sum, repo) => sum + (repo.todayStars ?? repo.stars), 0);
 
   return (
     <main className="app-shell">
@@ -188,8 +211,8 @@ function App() {
             <p>入榜仓库</p>
           </div>
           <div>
-            <span>{numberFormat(totalTodayStars)}</span>
-            <p>周期新增星标</p>
+            <span>{numberFormat(totalStars)}</span>
+            <p>{starLabel}</p>
           </div>
         </div>
       </aside>
@@ -203,7 +226,7 @@ function App() {
           <div className="topbar-actions">
             <div className="source-pill">
               <BarChart3 size={16} />
-              <span>{dataSourceLabel(source)}</span>
+              <span>{dataSourceLabel(source)}{stale && " · 暂时显示缓存"}</span>
             </div>
             <div className="source-pill muted">
               <Activity size={16} />
@@ -221,8 +244,8 @@ function App() {
             <span className="metric-icon warm">
               <Flame size={18} />
             </span>
-            <p>周期新增星标</p>
-            <strong>{numberFormat(totalTodayStars)}</strong>
+            <p>{starLabel}</p>
+            <strong>{numberFormat(totalStars)}</strong>
           </div>
           <div>
             <span className="metric-icon cool">
